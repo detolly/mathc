@@ -14,137 +14,188 @@ namespace mathc
 
 using namespace std::string_view_literals;
 
-enum class operation_type
+struct constant;
+struct symbol;
+struct function_call;
+struct expression;
+struct exponentiation;
+
+struct term;
+struct var;
+
+using var_impl = std::variant<exponentiation, constant, symbol, function_call, expression>;
+
+// Nodes
+
+struct exponentiation
 {
-    mul,
-    div,
-    add,
-    sub,
-    exp
+    std::unique_ptr<expression> base;
+    std::unique_ptr<expression> exponent;
 };
 
-struct op_node;
-struct constant_node;
-struct symbol_node;
-struct function_call_node;
-
-using node = std::variant<op_node, constant_node, symbol_node, function_call_node>;
-
-struct constant_node
+struct constant
 {
-    number value;
+    number value{ number::from_int(0) };
 };
 
-struct symbol_node
+struct symbol
 {
     std::string value;
 };
 
-struct function_call_node
+struct function_call
 {
     std::string function_name;
-    std::vector<node> arguments;
+    std::vector<expression> arguments;
 };
 
-struct op_node
+struct expression
 {
-    std::unique_ptr<node> left;
-    std::unique_ptr<node> right;
-    operation_type type;
+    std::vector<term> terms;
+};
+
+struct term
+{
+    std::vector<var> factors;
+};
+
+struct var
+{
+    enum class negated
+    {
+        yes,
+        no
+    };
+
+    enum class inverse
+    {
+        yes,
+        no
+    };
+
+    negated is_negated{ negated::no };
+    inverse is_inverse{ inverse::no };
+    var_impl value;
 };
 
 // Utilities
 
 template<typename T>
-concept node_type = []<typename... Ts>(std::variant<Ts...>) {
+concept var_impl_type = []<typename... Ts>(std::variant<Ts...>) {
     return (std::same_as<T, Ts> || ...);
-}(node{});
+}(var_impl{});
 
-template<node_type T, typename... Args>
-constexpr static inline node make_node(Args&&... args)
+template<var_impl_type T, typename... Args>
+constexpr static inline var_impl make_var_impl(Args&&... args)
 {
-    return node{ std::in_place_type_t<T>{}, std::forward<Args>(args)... };
+    return var_impl{ std::in_place_type_t<T>{}, std::forward<Args>(args)... };
 }
 
-template<node_type T, typename... Args>
-constexpr static inline std::unique_ptr<node> make_unique_node(Args&&... args)
+template<var_impl_type T, typename... Args>
+constexpr static inline var make_var(var::negated negated, var::inverse inverse, Args&&... args)
 {
-    return std::make_unique<node>(std::in_place_type_t<T>{}, std::forward<Args>(args)...);
+    return var{ negated, inverse, make_var_impl<T>(args...) };
 }
 
-constexpr static inline node copy_node(const auto& n);
-constexpr static inline std::vector<node> copy_arguments(const function_call_node& op)
+template<var_impl_type T, typename... Args>
+constexpr static inline std::unique_ptr<var> make_unique_var(var::negated negated, var::inverse inverse, Args&&... args)
 {
-    std::vector<node> arguments;
-    arguments.reserve(op.arguments.size());
+    return std::make_unique<var>(negated, inverse, var_impl{ std::in_place_type_t<T>{}, std::forward<Args>(args)... });
+}
 
+constexpr static inline var_impl copy_var_impl(const auto& n);
+
+constexpr static inline term copy_term(const term&);
+constexpr static inline var copy_var(const var&);
+constexpr static inline function_call copy_function_call(const function_call&);
+constexpr static inline expression copy_expression(const expression&);
+constexpr static inline exponentiation copy_exponentiation(const exponentiation&);
+
+constexpr static inline exponentiation copy_exponentiation(const exponentiation& e)
+{
+    exponentiation ret;
+    ret.base = std::make_unique<expression>(copy_expression(*e.base));
+    ret.exponent = std::make_unique<expression>(copy_expression(*e.exponent));
+
+    return ret;
+}
+
+constexpr static inline var copy_var(const var& v)
+{
+    var ret;
+    ret.is_inverse = v.is_inverse;
+    ret.is_negated = v.is_negated;
+    ret.value = copy_var_impl(ret.value);
+
+    return ret;
+}
+
+constexpr static inline term copy_term(const term& t)
+{
+    term ret;
+    ret.factors.reserve(t.factors.size());
+    for(const auto& v : t.factors)
+        ret.factors.emplace_back(copy_var(v));
+
+    return ret;
+}
+
+constexpr static inline expression copy_expression(const expression& exp)
+{
+    expression ret;
+    ret.terms.resize(exp.terms.size());
+    for (const auto& t : exp.terms)
+        ret.terms.emplace_back(copy_term(t));
+
+    return ret;
+}
+
+constexpr static inline function_call copy_function_call(const function_call& op)
+{
+    function_call ret;
+    ret.function_name = op.function_name;
+    ret.arguments.reserve(op.arguments.size());
     for(const auto& argument_node : op.arguments)
-        arguments.emplace_back(copy_node(argument_node));
+        ret.arguments.emplace_back(copy_expression(argument_node));
 
-    return arguments;
-}
-
-constexpr static auto copy_function_node(const function_call_node& f)
-{
-    return make_node<function_call_node>(f.function_name,
-                                         copy_arguments(f));
+    return ret;
 }
 
 constexpr static struct
 {
-    constexpr static auto operator()(const op_node& op)
-    {
-        return make_node<op_node>(std::make_unique<node>(copy_node(*op.left)),
-                                  std::make_unique<node>(copy_node(*op.right)),
-                                  op.type);
-    }
-    constexpr static auto operator()(const function_call_node& op) { return copy_function_node(op); }
-    constexpr static auto operator()(const symbol_node& op) { return make_node<symbol_node>(op); }
-    constexpr static auto operator()(const constant_node& op) { return make_node<constant_node>(op); }
+    constexpr static auto operator()(const exponentiation& exp) { return make_var_impl<expression>(copy_exponentiation(exp)); }
+    constexpr static auto operator()(const expression& exp) { return make_var_impl<expression>(copy_expression(exp)); }
+    constexpr static auto operator()(const function_call& fn) { return make_var_impl<function_call>(copy_function_call(fn)); }
+    constexpr static auto operator()(const symbol& op) { return make_var_impl<symbol>(op); }
+    constexpr static auto operator()(const constant& op) { return make_var_impl<constant>(op); }
 } copy_visitor{};
 
-constexpr static inline node copy_node(const auto& n)
+constexpr static inline var_impl copy_var_impl(const auto& n)
 {
     return std::visit(copy_visitor, n);
 }
 
-constexpr static inline std::string_view operation_type_to_string_view(operation_type type)
-{
-    switch(type) {
-        case operation_type::mul: return "*"sv;
-        case operation_type::div: return "/"sv;
-        case operation_type::add: return "+"sv;
-        case operation_type::sub: return "-"sv;
-        case operation_type::exp: return "^"sv;
-    }
-
-    std::unreachable();
-}
-
-template<> constexpr std::size_t hash<node>(const node& n);
+template<> constexpr std::size_t hash<var_impl>(const var_impl& n);
 constexpr static struct
 {
-    constexpr static std::size_t operator()(const op_node& op)
+    constexpr static std::size_t operator()(const exponentiation& c)
     {
-        const auto left_hash = hash<node>(*op.left);
-        const auto right_hash = hash<node>(*op.right);
-
-        const auto underlying = std::to_underlying(op.type);
-        using underlying_t = std::remove_cv<decltype(underlying)>::type;
-        const auto op_hash = hash<underlying_t>(underlying);
-
-        const auto hash = left_hash ^ (right_hash ^ (op_hash << 4) + right_hash);
-        return static_cast<std::size_t>(hash);
+        
     }
 
-    constexpr static std::size_t operator()(const constant_node& c)
+    constexpr static std::size_t operator()(const expression& c)
+    {
+        
+    }
+
+    constexpr static std::size_t operator()(const constant& c)
     {
         return std::visit([&c](const auto& n) {
             return (hash(n) & 0xEFFFFFFF) | (static_cast<std::size_t>(c.value.is_double()) << 31);
         }, c.value.impl);
     }
 
-    constexpr static std::size_t operator()(const function_call_node& f)
+    constexpr static std::size_t operator()(const function_call& f)
     {
         std::size_t digest = hash(std::string_view{ f.function_name });
         for(const auto& n : f.arguments) {
@@ -154,14 +205,14 @@ constexpr static struct
         return digest;
     }
 
-    constexpr static std::size_t operator()(const symbol_node& sym)
+    constexpr static std::size_t operator()(const symbol& sym)
     {
         return hash(std::string_view{ sym.value });
     }
 } node_hasher;
 
 template<>
-constexpr std::size_t hash<node>(const node& n)
+constexpr std::size_t hash<var_impl>(const var_impl& n)
 {
     return std::visit(node_hasher, n);
 }
