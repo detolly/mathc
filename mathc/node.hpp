@@ -17,8 +17,8 @@ using namespace std::string_view_literals;
 struct constant;
 struct symbol;
 struct function_call;
-struct expression;
 struct exponentiation;
+struct expression;
 
 struct term;
 struct factor;
@@ -46,7 +46,7 @@ struct symbol
 struct function_call
 {
     std::string function_name;
-    std::vector<expression> arguments;
+    std::vector<var> arguments;
 };
 
 struct expression
@@ -63,14 +63,14 @@ struct factor
 {
     enum class negated
     {
-        yes,
-        no
+        no,
+        yes
     };
 
     enum class inverse
     {
-        yes,
-        no
+        no,
+        yes
     };
 
     negated is_negated{ negated::no };
@@ -97,25 +97,6 @@ constexpr static inline term make_term(Var&&... vars)
     std::vector<factor> result;
     (result.emplace_back(std::forward<Var>(vars)), ...);
     return term{ std::move(result) };
-}
-
-constexpr static inline expression make_expression(term&& t)
-{
-    std::vector<term> ts;
-    ts.emplace_back(std::move(t));
-    return expression{ std::move(ts) };
-}
-
-constexpr static inline expression make_expression(factor&& v)
-{
-    std::vector<factor> vs;
-    vs.emplace_back(std::move(v));
-    return make_expression(term{ std::move(vs) });
-}
-
-constexpr static inline expression make_expression(var&& v)
-{
-    return make_expression(factor{ factor::negated::no, factor::inverse::no, std::move(v) });
 }
 
 template<var_type T, typename... Args>
@@ -183,7 +164,7 @@ constexpr static inline function_call copy_function_call(const function_call& op
     ret.function_name = op.function_name;
     ret.arguments.reserve(op.arguments.size());
     for(const auto& argument_node : op.arguments)
-        ret.arguments.emplace_back(copy_expression(argument_node));
+        ret.arguments.emplace_back(copy_var(argument_node));
 
     return ret;
 }
@@ -241,14 +222,14 @@ constexpr static std::size_t hash_var_value(const var& n)
         else if constexpr (std::same_as<T, function_call>) {
             std::size_t digest = hash(std::string_view{ impl.function_name });
             for(const auto& arg : impl.arguments) {
-                const auto h = hash_expr_value(arg);
+                const auto h = hash_var_value(arg);
                 digest = (digest ^ (h << 4)) + h;
             }
             return digest;
         }
         else if constexpr (std::same_as<T, constant>)
-            return std::visit([&impl](const auto& n) {
-                return (hash(n) & 0xEFFFFFFF) | (static_cast<std::size_t>(impl.value.is_double()) << 31);
+            return std::visit([&impl](const auto& n2) {
+                return (hash(n2) & 0xEFFFFFFF) | (static_cast<std::size_t>(impl.value.is_double()) << 31);
             }, impl.value.impl);
         else if constexpr (std::same_as<T, symbol>)
             return hash(std::string_view{ impl.value });
