@@ -176,6 +176,8 @@ constexpr inline number& number::operator=(const std::int64_t other) { impl = ot
 
 }
 
+#endif
+
 template<>
 struct std::formatter<mathc::number, char>
 {
@@ -188,7 +190,5 @@ struct std::formatter<mathc::number, char>
         return std::visit([&c](auto n){ return std::ranges::copy(std::format("{}", n), c.out()).out; }, num.impl);
     }
 };
-
-#endif
 
 

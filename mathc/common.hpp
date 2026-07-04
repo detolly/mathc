@@ -13,7 +13,7 @@ namespace mathc
 #define PROPAGATE_ERROR(x, expression)                      \
         auto&& x ## _result = (expression);                 \
         if (!x ## _result.has_value()) [[unlikely]]         \
-            return x ## _result;                            \
+            return std::unexpected(std::move(x ## _result).error()); \
         [[maybe_unused]] auto&& x = x ## _result .value()   \
 
 #pragma GCC diagnostic pop

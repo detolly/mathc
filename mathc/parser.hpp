@@ -7,6 +7,7 @@
 #include <utility>
 
 #include <common.hpp>
+#include <math.hpp>
 #include <node.hpp>
 #include <token.hpp>
 
@@ -19,34 +20,19 @@ struct parse_error
     std::string error;
 };
 
-using parse_result = std::expected<node, parse_error>;
+template<typename T>
+using parse_result = std::expected<T, parse_error>;
 
-template<typename T, typename... Args>
-constexpr static inline parse_result make_parse_result_node(Args&&... args)
+template<typename R, typename... Args>
+constexpr inline auto make_error(const token& tok, Args&&... args)
 {
-    return parse_result{ std::in_place_t{},
-                         std::in_place_type_t<T>{},
-                         std::forward<Args>(args)... };
+    return R{ std::unexpect_t{}, tok, std::forward<Args>(args)... };
 }
 
 struct [[nodiscard]]  parser
 {
     std::span<const token> tokens{};
     std::size_t index{ 0 };
-
-    template<typename... Args>
-    constexpr inline auto make_parse_error(Args&&... args) const
-    {
-        const auto current_token = current();
-        if (current_token.has_value())
-            return parse_result{ std::unexpect_t{},
-                                 current_token.value(),
-                                 std::forward<Args>(args)... };
-
-        return parse_result{ std::unexpect_t{},
-                             *tokens.rbegin(),
-                             std::forward<Args>(args)... };
-    }
 
     constexpr inline bool current_is(token_type t) const
     {
@@ -55,7 +41,7 @@ struct [[nodiscard]]  parser
 
     constexpr inline const std::optional<std::reference_wrapper<const token>> current() const
     {
-        return index < tokens.size() ? 
+        return index < tokens.size() ?
                    std::make_optional(std::ref(tokens[index])) :
                    std::optional<std::reference_wrapper<const token>>{};
     }
@@ -69,19 +55,19 @@ struct [[nodiscard]]  parser
 
     constexpr inline bool consume() { return (index++) < tokens.size(); }
 
-    constexpr parse_result parse();
-    constexpr parse_result parse_expression();
-    constexpr parse_result parse_term();
-    constexpr parse_result parse_factor();
-    constexpr parse_result parse_var();
+    constexpr parse_result<expression> parse();
+    constexpr parse_result<expression> parse_expression();
+    constexpr parse_result<term> parse_term();
+    constexpr parse_result<factor> parse_factor();
+    constexpr parse_result<var> parse_var();
 
-    constexpr parse_result parse_constant();
-    constexpr parse_result parse_symbol();
-    constexpr parse_result parse_function_call(const std::string_view function_name);
+    constexpr parse_result<constant> parse_constant();
+    constexpr parse_result<symbol> parse_symbol();
+    constexpr parse_result<function_call> parse_function_call(const std::string_view function_name);
 
-    constexpr parse_result parse_paren_expression();
+    constexpr parse_result<expression> parse_paren_expression();
 
-    constexpr static parse_result parse(const std::span<const token> tokens);
+    constexpr static parse_result<expression> parse(const std::span<const token> tokens);
 
     template<token_type t, token_type... ts>
     constexpr inline std::tuple<bool, token_type> current_token_is()
@@ -106,7 +92,7 @@ private:
 
 // Implementation
 
-constexpr inline parse_result parser::parse()
+constexpr inline parse_result<expression> parser::parse()
 {
     return parse_expression();
 }
@@ -123,27 +109,37 @@ constexpr inline parse_result parser::parse()
 // <paren_expression> = '(' <expr> ')'
 // <function_call> = '(' <expr> { ',' <expr> } ')' 
 
-constexpr inline parse_result parser::parse_expression()
+constexpr inline parse_result<expression> parser::parse_expression()
 {
-    PROPAGATE_ERROR(term, parse_term());
+    std::vector<term> terms;
+
+    {
+        PROPAGATE_ERROR(t, parse_term());
+        terms.emplace_back(std::move(t));
+    }
 
     while(true) {
         const auto [found, type] = current_token_is<token_type::op_add, token_type::op_sub>();
         if (!found) break;
 
         assert(consume());
-        PROPAGATE_ERROR(term2, parse_term());
-        term = make_node<op_node>(std::make_unique<node>(std::move(term)),
-                                  std::make_unique<node>(std::move(term2)),
-                                  (type == token_type::op_sub ? operation_type::sub : operation_type::add));
+        PROPAGATE_ERROR(t, parse_term());
+        if (type == token_type::op_sub && !t.factors.empty())
+            t.factors[0].is_negated = factor::negated::yes;
+        terms.emplace_back(std::move(t));
     }
 
-    return term_result;
+    return expression{ std::move(terms) };
 }
 
-constexpr inline parse_result parser::parse_term()
+constexpr inline parse_result<term> parser::parse_term()
 {
-    PROPAGATE_ERROR(factor, parse_factor());
+    std::vector<factor> factors;
+
+    {
+        PROPAGATE_ERROR(f, parse_factor());
+        factors.emplace_back(std::move(f));
+    }
 
     while(true) {
         const auto [found, type] = current_token_is<token_type::op_mul,
@@ -151,10 +147,10 @@ constexpr inline parse_result parser::parse_term()
         if (!found) break;
 
         assert(consume());
-        PROPAGATE_ERROR(factor2, parse_factor());
-        factor = make_node<op_node>(std::make_unique<node>(std::move(factor)),
-                                    std::make_unique<node>(std::move(factor2)),
-                                    (type == token_type::op_mul ? operation_type::mul : operation_type::div));
+        PROPAGATE_ERROR(f, parse_factor());
+        if (type == token_type::op_div)
+            f.is_inverse = factor::inverse::yes;
+        factors.emplace_back(std::move(f));
     }
 
     while(true) {
@@ -163,98 +159,91 @@ constexpr inline parse_result parser::parse_term()
                                                                          token_type::alpha>();
         if (!implicit_multiplication_found) break;
 
-        PROPAGATE_ERROR(factor2, parse_factor());
-        factor = make_node<op_node>(std::make_unique<node>(std::move(factor)),
-                                    std::make_unique<node>(std::move(factor2)),
-                                    operation_type::mul);
+        PROPAGATE_ERROR(f, parse_factor());
+        factors.emplace_back(std::move(f));
     }
 
-    return factor_result;
+    return term{ std::move(factors) };
 }
 
-constexpr inline parse_result parser::parse_factor()
+constexpr inline parse_result<factor> parser::parse_factor()
 {
-    bool negate{ false };
+    factor::negated negated{ factor::negated::no };
     if (const auto [found, type] = current_token_is<token_type::op_add, token_type::op_sub>(); found) {
-        negate = (type == token_type::op_sub);
+        negated = (type == token_type::op_sub) ? factor::negated::yes : factor::negated::no;
         assert(consume());
     }
 
-    PROPAGATE_ERROR(var, parse_var());
-
-    if (negate)
-        var = make_node<op_node>(std::make_unique<node>(std::move(var)),
-                                 make_unique_node<constant_node>(number::from_int(-1)),
-                                 operation_type::mul);
+    PROPAGATE_ERROR(value, parse_var());
 
     while (true) {
         const auto [found, _] = current_token_is<token_type::op_exp>();
         if (!found) break;
 
         assert(consume());
-        PROPAGATE_ERROR(var2, parse_var());
-        var = make_node<op_node>(std::make_unique<node>(std::move(var)),
-                                 std::make_unique<node>(std::move(var2)),
-                                 operation_type::exp);
+        PROPAGATE_ERROR(exp_value, parse_var());
+
+        value = make_var<exponentiation>(
+            std::make_unique<var>(std::move(value)),
+            std::make_unique<var>(std::move(exp_value)));
     }
 
-    return var_result;
+    return factor{ negated, factor::inverse::no, std::move(value) };
 }
 
-constexpr inline parse_result parser::parse_paren_expression()
+constexpr inline parse_result<expression> parser::parse_paren_expression()
 {
     if (const auto [found, _] = current_token_is<token_type::paren_open>(); !found)
-        return make_parse_error("Expected (.");
+        return make_error<parse_result<expression>>(token{}, "Expected (");
 
     assert(consume());
     PROPAGATE_ERROR(expr, parse_expression());
     if (const auto [found, _] = current_token_is<token_type::paren_close>(); !found)
-        return make_parse_error("Expected ).");
+        return make_error<parse_result<expression>>(token{}, "Expected ).");
 
     assert(consume());
-    return expr_result;
+    return std::move(expr);
 }
 
-constexpr inline parse_result parser::parse_var()
+constexpr inline parse_result<var> parser::parse_var()
 {
     if (const auto [constant_found, _] = current_token_is<token_type::number_literal>(); constant_found) {
-        PROPAGATE_ERROR(constant, parse_constant());
-        return constant_result;
+        PROPAGATE_ERROR(c, parse_constant());
+        return make_var<constant>(std::move(c));
     }
 
     if (const auto [symbol_found, _] = current_token_is<token_type::alpha>(); symbol_found) {
-        PROPAGATE_ERROR(symbol, parse_symbol());
-        const auto& value = std::get<symbol_node>(symbol).value;
+        PROPAGATE_ERROR(sym, parse_symbol());
+        const auto& name = sym.value;
 
-        if (math::has_function(value)) {
-            PROPAGATE_ERROR(function_call, parse_function_call(value));
-            return function_call_result;
+        if (math::has_function(name)) {
+            PROPAGATE_ERROR(fn, parse_function_call(name));
+            return make_var<function_call>(std::move(fn));
         }
 
-        return symbol_result;
+        return make_var<symbol>(std::move(sym));
     }
 
     if (const auto [paren_found, _] = current_token_is<token_type::paren_open>(); paren_found) {
         PROPAGATE_ERROR(expr, parse_paren_expression());
-        return expr_result;
+        return make_var<expression>(std::move(expr));
     }
 
-    return make_parse_error("Unexpected token.");
+    return make_error<parse_result<var>>(token{}, "Unexpected token.");
 }
 
-constexpr inline parse_result parser::parse_function_call(const std::string_view function_name)
+constexpr inline parse_result<function_call> parser::parse_function_call(const std::string_view function_name)
 {
     if (const auto [paren_found, _] = current_token_is<token_type::paren_open>(); !paren_found)
-        return make_parse_error("Expected function call.");
+        return make_error<parse_result<function_call>>(token{}, "Expected function call.");
 
     assert(consume());
 
-    auto result = make_parse_result_node<function_call_node>(std::string{ function_name }, std::vector<node>{});
-    auto& node = std::get<function_call_node>(result.value());
+    function_call fn{ std::string{ function_name }, {} };
 
     while(true) {
         PROPAGATE_ERROR(expr, parse_expression());
-        node.arguments.emplace_back(std::move(expr));
+        fn.arguments.emplace_back(std::move(expr));
 
         if (const auto [close_token, type] =
             current_token_is<token_type::comma, token_type::paren_close>(); close_token) {
@@ -267,40 +256,40 @@ constexpr inline parse_result parser::parse_function_call(const std::string_view
             }
         }
 
-        return make_parse_error("Junk encountered while parsing function arguments.");
+        return make_error<parse_result<function_call>>(token{}, "Junk encountered while parsing function arguments.");
     }
 
-    return result;
+    return fn;
 }
 
-constexpr inline parse_result parser::parse_symbol()
+constexpr inline parse_result<symbol> parser::parse_symbol()
 {
     if (const auto [is_symbol, _] = current_token_is<token_type::alpha>(); !is_symbol)
-        return make_parse_error("Invalid symbol encountered.");
+        return make_error<parse_result<symbol>>(token{}, "Invalid symbol encountered.");
 
     const auto& token = current().value().get();
     assert(consume());
 
-    return make_parse_result_node<symbol_node>(token.value);
+    return symbol{ token.value };
 }
 
-constexpr inline parse_result parser::parse_constant()
+constexpr inline parse_result<constant> parser::parse_constant()
 {
     if (const auto [is_number, _] = current_token_is<token_type::number_literal>(); !is_number)
-        return make_parse_error("Not a number.");
+        return make_error<parse_result<constant>>(token{}, "Not a number.");
 
     auto number = number::from_token(current().value().get());
     if (!number.has_value())
-        return make_parse_error(std::format("Invalid number: {}", current().value().get().value));
+        return make_error<parse_result<constant>>(token{}, "Invalid number");
 
     assert(consume());
-    return make_parse_result_node<constant_node>(std::move(number.value()));
+    return constant{ std::move(number.value()) };
 }
 
-constexpr inline parse_result parser::parse(const std::span<const token> tokens)
+constexpr inline parse_result<expression> parser::parse(const std::span<const token> tokens)
 {
     if (tokens.size() == 0)
-        return parse_result{ std::unexpect_t{}, token{}, "Expected expression",  };
+        return parse_result<expression>{ std::unexpect_t{}, token{}, "Expected expression",  };
 
     parser p;
     p.tokens = tokens;
