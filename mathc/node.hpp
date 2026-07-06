@@ -12,7 +12,7 @@
 namespace mathc
 {
 
-using namespace std::string_view_literals;
+struct value;
 
 struct constant;
 struct symbol;
@@ -21,16 +21,13 @@ struct exponentiation;
 struct expression;
 
 struct term;
-struct factor;
-
-using var = std::variant<exponentiation, constant, symbol, function_call, expression>;
 
 // Nodes
 
 struct exponentiation
 {
-    std::unique_ptr<var> base;
-    std::unique_ptr<var> exponent;
+    std::unique_ptr<value> base;
+    std::unique_ptr<value> exponent;
 };
 
 struct constant
@@ -46,7 +43,7 @@ struct symbol
 struct function_call
 {
     std::string function_name;
-    std::vector<var> arguments;
+    std::vector<value> arguments;
 };
 
 struct expression
@@ -56,65 +53,47 @@ struct expression
 
 struct term
 {
-    std::vector<factor> factors;
+    std::vector<value> factors;
 };
 
-struct factor
+struct value
 {
-    enum class negated
-    {
-        no,
-        yes
-    };
+    using impl = std::variant<exponentiation, constant, symbol, function_call, expression>;
 
-    enum class inverse
-    {
-        no,
-        yes
-    };
+    enum class negated { no, yes };
+    enum class inverse { no, yes };
 
     negated is_negated{ negated::no };
     inverse is_inverse{ inverse::no };
-    var value;
+    impl value;
 };
 
 // Utilities
 
 template<typename T>
-concept var_type = []<typename... Ts>(std::variant<Ts...>) {
+concept value_type = []<typename... Ts>(std::variant<Ts...>) {
     return (std::same_as<T, Ts> || ...);
-}(var{});
+}(value::impl{});
 
-template<var_type T, typename... Args>
-constexpr static inline var make_var(Args&&... args)
+template<value_type T, typename... Args>
+constexpr static inline value::impl make_value_impl(Args&&... args)
 {
-    return var{ std::in_place_type_t<T>{}, std::forward<Args>(args)... };
+    return value::impl{ std::in_place_type_t<T>{}, std::forward<Args>(args)... };
 }
 
-template<typename... Var>
-constexpr static inline term make_term(Var&&... vars)
+template<value_type T, typename... Args>
+constexpr static inline value make_value(value::negated negated, value::inverse inverse, Args&&... args)
 {
-    std::vector<factor> result;
-    (result.emplace_back(std::forward<Var>(vars)), ...);
-    return term{ std::move(result) };
+    return value{ negated, inverse, value::impl{ std::in_place_type_t<T>{}, std::forward<Args>(args)... } };
 }
 
-template<var_type T, typename... Args>
-constexpr static inline factor make_factor(factor::negated negated, factor::inverse inverse, Args&&... args)
+template<value_type T, typename... Args>
+constexpr static inline std::unique_ptr<value> make_unique_value(value::negated negated, value::inverse inverse, Args&&... args)
 {
-    return factor{ negated, inverse, make_var<T>(args...) };
+    return std::make_unique<value>(negated, inverse, value::impl{ std::in_place_type_t<T>{}, std::forward<Args>(args)... });
 }
 
-template<var_type T, typename... Args>
-constexpr static inline std::unique_ptr<factor> make_unique_factor(factor::negated negated, factor::inverse inverse, Args&&... args)
-{
-    return std::make_unique<factor>(negated, inverse, var{ std::in_place_type_t<T>{}, std::forward<Args>(args)... });
-}
-
-constexpr static inline var copy_var(const auto& n);
-
-constexpr static inline term copy_term(const term&);
-constexpr static inline factor copy_factor(const factor&);
+constexpr static inline value copy_value(const value&);
 constexpr static inline function_call copy_function_call(const function_call&);
 constexpr static inline expression copy_expression(const expression&);
 constexpr static inline exponentiation copy_exponentiation(const exponentiation&);
@@ -122,18 +101,32 @@ constexpr static inline exponentiation copy_exponentiation(const exponentiation&
 constexpr static inline exponentiation copy_exponentiation(const exponentiation& e)
 {
     exponentiation ret;
-    ret.base = std::make_unique<var>(copy_var(*e.base));
-    ret.exponent = std::make_unique<var>(copy_var(*e.exponent));
+    ret.base = std::make_unique<value>(copy_value(*e.base));
+    ret.exponent = std::make_unique<value>(copy_value(*e.exponent));
 
     return ret;
 }
 
-constexpr static inline factor copy_factor(const factor& v)
+constexpr static struct
 {
-    factor ret;
-    ret.is_inverse = v.is_inverse;
+    constexpr static auto operator()(const exponentiation& exp) { return make_value_impl<exponentiation>(copy_exponentiation(exp)); }
+    constexpr static auto operator()(const expression& exp) { return make_value_impl<expression>(copy_expression(exp)); }
+    constexpr static auto operator()(const function_call& fn) { return make_value_impl<function_call>(copy_function_call(fn)); }
+    constexpr static auto operator()(const symbol& op) { return make_value_impl<symbol>(op); }
+    constexpr static auto operator()(const constant& op) { return make_value_impl<constant>(op); }
+} copy_visitor{};
+
+constexpr static inline auto copy_value_impl(const value::impl& n)
+{
+    return std::visit(copy_visitor, n);
+}
+
+constexpr static inline value copy_value(const value& v)
+{
+    value ret;
     ret.is_negated = v.is_negated;
-    ret.value = copy_var(v.value);
+    ret.is_inverse = v.is_inverse;
+    ret.value = copy_value_impl(v.value);
 
     return ret;
 }
@@ -142,8 +135,8 @@ constexpr static inline term copy_term(const term& t)
 {
     term ret;
     ret.factors.reserve(t.factors.size());
-    for(const auto& v : t.factors)
-        ret.factors.emplace_back(copy_factor(v));
+    for(auto i = 0u; i < t.factors.size(); i++)
+        ret.factors[i] = copy_value(t.factors[i]);
 
     return ret;
 }
@@ -164,37 +157,22 @@ constexpr static inline function_call copy_function_call(const function_call& op
     ret.function_name = op.function_name;
     ret.arguments.reserve(op.arguments.size());
     for(const auto& argument_node : op.arguments)
-        ret.arguments.emplace_back(copy_var(argument_node));
+        ret.arguments.emplace_back(copy_value(argument_node));
 
     return ret;
 }
 
-constexpr static struct
-{
-    constexpr static auto operator()(const exponentiation& exp) { return make_var<exponentiation>(copy_exponentiation(exp)); }
-    constexpr static auto operator()(const expression& exp) { return make_var<expression>(copy_expression(exp)); }
-    constexpr static auto operator()(const function_call& fn) { return make_var<function_call>(copy_function_call(fn)); }
-    constexpr static auto operator()(const symbol& op) { return make_var<symbol>(op); }
-    constexpr static auto operator()(const constant& op) { return make_var<constant>(op); }
-} copy_visitor{};
-
-constexpr static inline var copy_var(const auto& n)
-{
-    return std::visit(copy_visitor, n);
-}
-
-
 // Hashing
 
-constexpr static std::size_t hash_var_value(const var& n);
+constexpr static std::size_t hash_value(const value& n);
 
 constexpr static std::size_t hash_term_value(const term& t)
 {
     std::size_t digest = 0;
     for(const auto& f : t.factors) {
-        auto h = hash_var_value(f.value);
-        h ^= (static_cast<std::size_t>(f.is_negated == factor::negated::yes) << 1)
-           ^ (static_cast<std::size_t>(f.is_inverse == factor::inverse::yes) << 2);
+        auto h = hash_value(f);
+        h ^= (static_cast<hash_t>(f.is_negated == value::negated::yes) << 1)
+           ^ (static_cast<hash_t>(f.is_inverse == value::inverse::yes) << 2);
         digest = (digest ^ (h << 4)) + h;
     }
     return digest;
@@ -210,32 +188,37 @@ constexpr static std::size_t hash_expr_value(const expression& c)
     return digest;
 }
 
-constexpr static std::size_t hash_var_value(const var& n)
+constexpr static std::size_t hash_value_impl(const value& n)
 {
-    return std::visit([](const auto& impl) -> std::size_t {
-        using T = std::decay_t<decltype(impl)>;
-        if constexpr (std::same_as<T, expression>)
-            return hash_expr_value(impl);
-        else if constexpr (std::same_as<T, exponentiation>)
-            return (hash_var_value(*impl.base) ^ (hash_var_value(*impl.exponent) << 4))
-                 + hash_var_value(*impl.exponent);
-        else if constexpr (std::same_as<T, function_call>) {
-            std::size_t digest = hash(std::string_view{ impl.function_name });
-            for(const auto& arg : impl.arguments) {
-                const auto h = hash_var_value(arg);
+    struct v
+    {
+        constexpr hash_t operator()(const expression& e) { return hash_expr_value(e); }
+        constexpr hash_t operator()(const exponentiation& e)
+        {
+            return (hash_value(*e.base) ^ (hash_value(*e.exponent) << 4)) + hash_value(*e.exponent);
+        }
+        constexpr hash_t operator()(const function_call& e)
+        {
+            std::size_t digest = hash(std::string_view{ e.function_name });
+            for(const auto& arg : e.arguments) {
+                const auto h = hash_value(arg);
                 digest = (digest ^ (h << 4)) + h;
             }
             return digest;
         }
-        else if constexpr (std::same_as<T, constant>)
-            return std::visit([&impl](const auto& n2) {
-                return (hash(n2) & 0xEFFFFFFF) | (static_cast<std::size_t>(impl.value.is_double()) << 31);
-            }, impl.value.impl);
-        else if constexpr (std::same_as<T, symbol>)
-            return hash(std::string_view{ impl.value });
-        else
-            return 0;
-    }, n);
+        constexpr hash_t operator()(const constant& e)
+        {
+            return std::visit([&e](const auto& n2) {
+                return (hash(n2) & 0xEFFFFFFF) | (static_cast<hash_t>(e.value.is_double()) << 31);
+            }, e.value.impl);
+        }
+        constexpr hash_t operator()(const symbol& e)
+        {
+            return hash(std::string_view{ e.value });
+        }
+    };
+
+    return std::visit(v{}, n.value);
 }
 
 template<>
@@ -244,15 +227,15 @@ constexpr hash_t hash<expression>(const expression& n) { return hash_expr_value(
 template<>
 constexpr hash_t hash<term>(const term& n) { return hash_term_value(n); }
 
-constexpr static hash_t hash_factor(const factor& v)
+constexpr static hash_t hash_value(const value& v)
 {
-    auto h = hash_var_value(v.value);
-    h ^= (static_cast<std::size_t>(v.is_negated == factor::negated::yes) << 1)
-       ^ (static_cast<std::size_t>(v.is_inverse == factor::inverse::yes) << 2);
+    auto h = hash_value_impl(v);
+    h ^= (static_cast<std::size_t>(v.is_negated == value::negated::yes) << 1)
+       ^ (static_cast<std::size_t>(v.is_inverse == value::inverse::yes) << 2);
     return h;
 }
 
 template<>
-constexpr hash_t hash<factor>(const factor& n) { return hash_factor(n); }
+constexpr hash_t hash<value>(const value& n) { return hash_value(n); }
 
 }
