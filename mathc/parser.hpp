@@ -59,7 +59,7 @@ struct [[nodiscard]] parser
     constexpr parse_result<expression> parse_expression();
     constexpr parse_result<term> parse_term();
     constexpr parse_result<value> parse_factor();
-    constexpr parse_result<value> parse_var();
+    constexpr parse_result<value> parse_value();
 
     constexpr parse_result<constant> parse_constant();
     constexpr parse_result<symbol> parse_symbol();
@@ -143,7 +143,7 @@ constexpr inline parse_result<term> parser::parse_term()
 
     while(true) {
         const auto [found, type] = current_token_if_current_token_is_of_type<token_type::op_mul,
-                                                    token_type::op_div>();
+                                                                             token_type::op_div>();
         if (!found) break;
 
         assert(consume());
@@ -154,10 +154,10 @@ constexpr inline parse_result<term> parser::parse_term()
     }
 
     while(true) {
-        const auto [implicit_multiplication_found, _] = current_token_if_current_token_is_of_type<token_type::number_literal,
-                                                                         token_type::paren_open,
-                                                                         token_type::alpha>();
-        if (!implicit_multiplication_found) break;
+        const auto [mul_found, _] = current_token_if_current_token_is_of_type<token_type::number_literal,
+                                                                              token_type::paren_open,
+                                                                              token_type::alpha>();
+        if (!mul_found) break;
 
         PROPAGATE_ERROR(f, parse_factor());
         factors.emplace_back(std::move(f));
@@ -174,19 +174,14 @@ constexpr inline parse_result<value> parser::parse_factor()
         assert(consume());
     }
 
-    PROPAGATE_ERROR(v, parse_var());
+    PROPAGATE_ERROR(v, parse_value());
 
-    while (true) {
-        const auto [found, _] = current_token_if_current_token_is_of_type<token_type::op_exp>();
-        if (!found) break;
-
+    const auto [found, _] = current_token_if_current_token_is_of_type<token_type::op_exp>();
+    if (found) {
         assert(consume());
-        PROPAGATE_ERROR(exp_v, parse_var());
+        PROPAGATE_ERROR(exp_v, parse_factor());
 
-        v = make_value<exponentiation>(
-            value::negated::no, value::inverse::no,
-            std::make_unique<value>(std::move(v)),
-            std::make_unique<value>(std::move(exp_v)));
+        v = make_value<exponentiation>(value::negated::no, value::inverse::no, std::make_unique<value>(std::move(v)), std::make_unique<value>(std::move(exp_v)));
     }
 
     return value{ negated, value::inverse::no, std::move(v.value) };
@@ -207,7 +202,7 @@ constexpr inline parse_result<expression> parser::parse_paren_expression()
     return std::move(expr);
 }
 
-constexpr inline parse_result<value> parser::parse_var()
+constexpr inline parse_result<value> parser::parse_value()
 {
     if (const auto [constant_found, _] = current_token_if_current_token_is_of_type<token_type::number_literal>(); constant_found) {
         PROPAGATE_ERROR(c, parse_constant());

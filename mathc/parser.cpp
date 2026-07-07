@@ -26,8 +26,7 @@ int main(int argc, const char* argv[])
     }
 
     auto& root_expr = root_expr_result.value();
-    print_tree(root_expr);
-    std::puts("");
+    mathc::tree_printer::print(root_expr);
 
     return 0;
 }
