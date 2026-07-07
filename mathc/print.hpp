@@ -17,7 +17,7 @@ struct printer
 
         bool first = true;
         for (const auto& t : expr.terms) {
-            bool negated = !t.factors.empty() && t.factors[0].is_negated == factor::negated::yes;
+            bool negated = !t.factors.empty() && t.factors[0].is_negated == value::negated::yes;
             if (!first) {
                 if (negated)
                     std::print(stderr, "-");
@@ -37,7 +37,7 @@ struct printer
         bool first = true;
         for (const auto& f : t.factors) {
             if (!first) {
-                if (f.is_inverse == factor::inverse::yes)
+                if (f.is_inverse == value::inverse::yes)
                     std::print(stderr, "/");
                 else
                     std::print(stderr, "*");
@@ -60,7 +60,7 @@ struct printer
     {
         std::print(stderr, "{}(", v.function_name);
         for (auto i = 0u; i < v.arguments.size(); i++) {
-            std::visit(printer{}, v.arguments[i]);
+            std::visit(printer{}, v.arguments[i].value);
             if (i != v.arguments.size() - 1)
                 std::print(stderr, ", ");
         }
@@ -69,16 +69,16 @@ struct printer
 
     static void operator()(const mathc::exponentiation& v)
     {
-        if (std::holds_alternative<expression>(*v.base))
+        if (std::holds_alternative<expression>((*v.base).value))
             std::print(stderr, "(");
-        std::visit(printer{}, *v.base);
-        if (std::holds_alternative<expression>(*v.base))
+        std::visit(printer{}, (*v.base).value);
+        if (std::holds_alternative<expression>((*v.base).value))
             std::print(stderr, ")");
         std::print(stderr, "^");
-        if (std::holds_alternative<expression>(*v.exponent))
+        if (std::holds_alternative<expression>((*v.exponent).value))
             std::print(stderr, "(");
-        std::visit(printer{}, *v.exponent);
-        if (std::holds_alternative<expression>(*v.exponent))
+        std::visit(printer{}, (*v.exponent).value);
+        if (std::holds_alternative<expression>((*v.exponent).value))
             std::print(stderr, ")");
     }
 };
@@ -88,9 +88,9 @@ inline static void print_tree(const mathc::expression& root_expr)
     printer::print(root_expr);
 }
 
-inline static void print_var(const mathc::var& v)
+inline static void print_value(const mathc::value& v)
 {
-    std::visit(printer{}, v);
+    std::visit(printer{}, v.value);
 }
 
 }
