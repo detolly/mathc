@@ -134,6 +134,11 @@ constexpr static inline number pow(const std::int64_t base, const std::int64_t e
     return number{ ret };
 }
 
+constexpr static inline number pow(const number& base, const number& exp)
+{
+    return pow(base.to_double(), exp.to_double());
+}
+
 constexpr static inline number ln(double num)
 {
     if constexpr (!std::is_constant_evaluated())
